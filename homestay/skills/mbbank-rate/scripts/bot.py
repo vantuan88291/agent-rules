@@ -193,11 +193,23 @@ COMMANDS = {
     "/date":  handle_date,
 }
 
+# menu gợi ý khi gõ "/" trên Telegram
+MENU = [
+    {"command": "price", "description": "Tỷ giá USD + SGD hôm nay"},
+    {"command": "sgd",   "description": "Tỷ giá SGD và ngưỡng cảnh báo"},
+    {"command": "date",  "description": "Tỷ giá theo ngày, vd: /date 29/10/2026"},
+]
+
 
 def main():
     if not BOT_TOKEN:
         print("BOT_TOKEN chưa được set. Dùng: BOT_TOKEN=xxx python3 bot.py", file=sys.stderr)
         sys.exit(1)
+
+    try:
+        tg("setMyCommands", commands=MENU)
+    except Exception as e:
+        print(f"Không set được menu lệnh: {e}", file=sys.stderr)
 
     print(f"🤖 Bot đang chạy... (ngưỡng SGD: {THRESHOLD:,} VND)")
     offset = None
