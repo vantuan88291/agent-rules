@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Telegram bot: reply to /price and /sgd with MB Bank exchange rates."""
+"""Telegram bot: reply to /price, /sgd and /date <ngày> with MB Bank exchange rates."""
 import urllib.request
 import urllib.parse
-import re
 import json
 import os
 import sys
 import time
-from datetime import date
-from http.cookiejar import CookieJar
+from datetime import date, datetime, timedelta
 
 # ── Config ────────────────────────────────────────────────────────────────────
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -23,44 +21,52 @@ UA = (
 
 # ── MB Bank ───────────────────────────────────────────────────────────────────
 
-def fetch_rates(currencies=("USD", "SGD")):
-    target_date = date.today().strftime("%Y-%m-%d")
-    jar = CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+API_URL = "https://www.mbbank.com.vn/mb-website/v1/exchange-rates/rates"
 
-    opener.open(urllib.request.Request(
-        "https://www.mbbank.com.vn/ExchangeRate",
-        headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml"},
-    )).read()
 
-    token_html = opener.open(urllib.request.Request(
-        "https://www.mbbank.com.vn/forgery/UpdateAntiForgeryToken/a/b/c/d/f/g",
+def call_api(target_date):
+    """Return {code: rate} for one date, keeping only currencies that have data."""
+    qs = urllib.parse.urlencode({"type": "fx", "languageCode": "vi", "date": target_date})
+    req = urllib.request.Request(
+        f"{API_URL}?{qs}",
         headers={
             "User-Agent": UA,
             "Accept": "application/json, text/plain, */*",
-            "X-Requested-With": "XMLHttpRequest",
+            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
             "Referer": "https://www.mbbank.com.vn/ExchangeRate",
         },
-    )).read().decode("utf-8")
+    )
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = json.loads(r.read())
 
-    m = re.search(r'value="([^"]+)"', token_html)
-    xsrf_token = m.group(1) if m else ""
-
-    data = json.loads(opener.open(urllib.request.Request(
-        f"https://www.mbbank.com.vn/api/getExchangeRate/{target_date}",
-        headers={
-            "User-Agent": UA,
-            "Accept": "application/json, text/plain, */*",
-            "mb-xsrf-token-formonline": xsrf_token,
-            "Referer": "https://www.mbbank.com.vn/ExchangeRate",
-        },
-    )).read())
+    base = data.get("base") or {}
+    if base.get("code") not in (0, None):
+        raise RuntimeError(f"MB Bank API: {base.get('messageCode')} {base.get('message')}")
 
     result = {}
-    for item in data.get("lst", []):
-        if item.get("code") in currencies:
-            result[item["code"]] = item
-    return result, target_date
+    for item in (data.get("content") or {}).get("fx") or []:
+        # map sang tên field cũ để phần hiển thị không phải đổi
+        rate = {
+            "code": item.get("currencyCode"),
+            "buy_cash": item.get("buyCash"),
+            "buy_bank_transfer": item.get("buyBankTransfer"),
+            "sell_cash": item.get("sellCash"),
+            "sell_bank_transfer": item.get("sellBankTransfer"),
+        }
+        if any(v is not None for k, v in rate.items() if k != "code"):
+            result[rate["code"]] = rate
+    return result
+
+
+def fetch_rates(currencies=("USD", "SGD")):
+    target_date = date.today().strftime("%Y-%m-%d")
+    data = call_api(target_date)
+    # fallback về hôm qua nếu MB Bank chưa cập nhật tỷ giá hôm nay
+    if not any(c in data for c in currencies):
+        target_date = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+        data = call_api(target_date)
+
+    return {c: data[c] for c in currencies if c in data}, target_date
 
 
 def fmt(val):
@@ -95,13 +101,7 @@ def get_updates(offset=None, timeout=30):
 
 # ── Command handlers ──────────────────────────────────────────────────────────
 
-def handle_price(chat_id):
-    try:
-        rates, d = fetch_rates(("USD", "SGD"))
-    except Exception as e:
-        send(chat_id, f"❌ Lỗi khi lấy tỷ giá: {e}")
-        return
-
+def format_price(rates, d):
     lines = [f"💱 <b>Tỷ giá MB Bank — {d}</b>\n"]
     for code in ("USD", "SGD"):
         r = rates.get(code)
@@ -110,10 +110,56 @@ def handle_price(chat_id):
                 f"<b>{code}</b>: mua CK <b>{fmt(r.get('buy_bank_transfer'))}</b> | "
                 f"bán <b>{fmt(r.get('sell_bank_transfer'))}</b> VND"
             )
-    send(chat_id, "\n".join(lines))
+    return "\n".join(lines)
 
 
-def handle_sgd(chat_id):
+def parse_date(s):
+    """Nhận 29/10/2026, 29/10 (năm nay), 29-10-2026 hoặc 2026-10-29."""
+    for f in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, f).date()
+        except ValueError:
+            pass
+    try:
+        return datetime.strptime(f"{s}/{date.today().year}", "%d/%m/%Y").date()
+    except ValueError:
+        return None
+
+
+def handle_price(chat_id, args):
+    try:
+        rates, d = fetch_rates(("USD", "SGD"))
+    except Exception as e:
+        send(chat_id, f"❌ Lỗi khi lấy tỷ giá: {e}")
+        return
+    send(chat_id, format_price(rates, d))
+
+
+def handle_date(chat_id, args):
+    usage = "Dùng: <code>/date 29/10/2026</code> hoặc <code>/date 29/10</code>"
+    d = parse_date(args[0]) if args else None
+    if not d:
+        send(chat_id, f"❌ Ngày không hợp lệ. {usage}")
+        return
+    if d > date.today():
+        send(chat_id, "❌ Không lấy được tỷ giá của ngày trong tương lai.")
+        return
+
+    d_str = d.strftime("%Y-%m-%d")
+    try:
+        data = call_api(d_str)
+    except Exception as e:
+        send(chat_id, f"❌ Lỗi khi lấy tỷ giá: {e}")
+        return
+
+    rates = {c: data[c] for c in ("USD", "SGD") if c in data}
+    if not rates:
+        send(chat_id, f"❌ MB Bank không có tỷ giá ngày {d_str}.")
+        return
+    send(chat_id, format_price(rates, d_str))
+
+
+def handle_sgd(chat_id, args):
     try:
         rates, d = fetch_rates(("SGD",))
     except Exception as e:
@@ -144,6 +190,7 @@ def handle_sgd(chat_id):
 COMMANDS = {
     "/price": handle_price,
     "/sgd":   handle_sgd,
+    "/date":  handle_date,
 }
 
 
@@ -167,12 +214,13 @@ def main():
                 if not chat_id or not text:
                     continue
 
-                # match /command or /command@botname
-                cmd = text.split("@")[0].split()[0].lower()
+                # match /command or /command@botname, các phần sau là tham số
+                parts = text.split()
+                cmd = parts[0].split("@")[0].lower()
                 handler = COMMANDS.get(cmd)
                 if handler:
                     print(f"[{chat_id}] {text}")
-                    handler(chat_id)
+                    handler(chat_id, parts[1:])
 
         except KeyboardInterrupt:
             print("\nBot đã dừng.")

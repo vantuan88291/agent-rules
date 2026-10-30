@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Get USD and SGD exchange rates from MB Bank (self-authenticating, no API key needed)."""
+"""Get USD and SGD exchange rates from MB Bank (public API, no API key needed)."""
 import urllib.request
-import re
+import urllib.parse
 import json
 import sys
 import argparse
-from datetime import date
-from http.cookiejar import CookieJar
+from datetime import date, timedelta
 
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -16,59 +15,56 @@ UA = (
 CURRENCIES = {"USD", "SGD"}
 
 
+API_URL = "https://www.mbbank.com.vn/mb-website/v1/exchange-rates/rates"
+
+
+def call_api(target_date):
+    """Return {code: rate} for one date, keeping only currencies that have data."""
+    qs = urllib.parse.urlencode({"type": "fx", "languageCode": "vi", "date": target_date})
+    req = urllib.request.Request(
+        f"{API_URL}?{qs}",
+        headers={
+            "User-Agent": UA,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+            "Referer": "https://www.mbbank.com.vn/ExchangeRate",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = json.loads(r.read())
+
+    base = data.get("base") or {}
+    if base.get("code") not in (0, None):
+        raise RuntimeError(f"MB Bank API: {base.get('messageCode')} {base.get('message')}")
+
+    result = {}
+    for item in (data.get("content") or {}).get("fx") or []:
+        # map sang tên field cũ để output (kể cả --json) giữ nguyên format
+        rate = {
+            "code": item.get("currencyCode"),
+            "buy_cash": item.get("buyCash"),
+            "buy_bank_transfer": item.get("buyBankTransfer"),
+            "sell_cash": item.get("sellCash"),
+            "sell_bank_transfer": item.get("sellBankTransfer"),
+        }
+        if any(v is not None for k, v in rate.items() if k != "code"):
+            result[rate["code"]] = rate
+    return result
+
+
 def get_rates(target_date=None, currencies=None):
     if currencies is None:
         currencies = CURRENCIES
+    explicit_date = target_date is not None
     target_date = target_date or date.today().strftime("%Y-%m-%d")
 
-    jar = CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    data = call_api(target_date)
+    # không truyền ngày mà hôm nay chưa có tỷ giá → lấy hôm qua
+    if not explicit_date and not any(c in data for c in currencies):
+        target_date = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+        data = call_api(target_date)
 
-    # Step 1: establish session and cookies
-    req1 = urllib.request.Request(
-        "https://www.mbbank.com.vn/ExchangeRate",
-        headers={
-            "User-Agent": UA,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-    )
-    with opener.open(req1) as r:
-        r.read()
-
-    # Step 2: get fresh XSRF token
-    req2 = urllib.request.Request(
-        "https://www.mbbank.com.vn/forgery/UpdateAntiForgeryToken/a/b/c/d/f/g",
-        headers={
-            "User-Agent": UA,
-            "Accept": "application/json, text/plain, */*",
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": "https://www.mbbank.com.vn/ExchangeRate",
-        },
-    )
-    with opener.open(req2) as r:
-        token_html = r.read().decode("utf-8")
-
-    m = re.search(r'value="([^"]+)"', token_html)
-    xsrf_token = m.group(1) if m else ""
-
-    # Step 3: call exchange rate API
-    req3 = urllib.request.Request(
-        f"https://www.mbbank.com.vn/api/getExchangeRate/{target_date}",
-        headers={
-            "User-Agent": UA,
-            "Accept": "application/json, text/plain, */*",
-            "mb-xsrf-token-formonline": xsrf_token,
-            "Referer": "https://www.mbbank.com.vn/ExchangeRate",
-        },
-    )
-    with opener.open(req3) as r:
-        data = json.loads(r.read())
-
-    result = {}
-    for item in data.get("lst", []):
-        if item.get("code") in currencies:
-            result[item["code"]] = item
-    return result, target_date
+    return {c: data[c] for c in currencies if c in data}, target_date
 
 
 def fmt(val):

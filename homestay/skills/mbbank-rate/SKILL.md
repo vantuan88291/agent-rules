@@ -6,8 +6,9 @@ allowed-tools: Bash(python3:*)
 
 # MB Bank Exchange Rate
 
-Fetch live USD/SGD rates directly from MB Bank — no API key, no hardcoded cookies.
-Self-authenticating: the script establishes a session and retrieves a fresh XSRF token automatically.
+Fetch live USD/SGD rates directly from MB Bank's public API — no API key, no cookies:
+`GET https://www.mbbank.com.vn/mb-website/v1/exchange-rates/rates?type=fx&languageCode=vi&date=YYYY-MM-DD`
+(sample response in `doc.md`). If today has no rates yet, the scripts fall back to yesterday.
 
 ## Usage
 
@@ -42,7 +43,7 @@ Always run the script and paste the output as-is. Do not make up or estimate exc
 
 ## Available currency codes
 
-USD, SGD, EUR, GBP, JPY, HKD, CNY, AUD, NZD, CAD, THB, CHF, KRW, LAK, KHR, SEK, SJC
+USD, USD_20, USD_5, EUR, GBP, JPY, HKD, CNY, AUD, NZD, CAD, SGD, THB, CHF, KRW, LAK, KHR, SEK (some may have no data)
 
 ## Notes
 

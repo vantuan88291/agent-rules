@@ -2,12 +2,10 @@
 """Check SGD buy rate from MB Bank and alert via Telegram if it hits the threshold."""
 import urllib.request
 import urllib.parse
-import re
 import json
 import os
 import sys
-from datetime import date
-from http.cookiejar import CookieJar
+from datetime import date, timedelta
 
 # ── Config (từ env vars) ──────────────────────────────────────────────────────
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -21,54 +19,54 @@ UA = (
 )
 
 
-def get_sgd_rate(target_date=None):
-    target_date = target_date or date.today().strftime("%Y-%m-%d")
+API_URL = "https://www.mbbank.com.vn/mb-website/v1/exchange-rates/rates"
 
-    jar = CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
-    # Step 1: establish session
-    req1 = urllib.request.Request(
-        "https://www.mbbank.com.vn/ExchangeRate",
-        headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml"},
-    )
-    with opener.open(req1) as r:
-        r.read()
-
-    # Step 2: get fresh XSRF token
-    req2 = urllib.request.Request(
-        "https://www.mbbank.com.vn/forgery/UpdateAntiForgeryToken/a/b/c/d/f/g",
+def call_api(target_date):
+    """Return {code: rate} for one date, keeping only currencies that have data."""
+    qs = urllib.parse.urlencode({"type": "fx", "languageCode": "vi", "date": target_date})
+    req = urllib.request.Request(
+        f"{API_URL}?{qs}",
         headers={
             "User-Agent": UA,
             "Accept": "application/json, text/plain, */*",
-            "X-Requested-With": "XMLHttpRequest",
+            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
             "Referer": "https://www.mbbank.com.vn/ExchangeRate",
         },
     )
-    with opener.open(req2) as r:
-        token_html = r.read().decode("utf-8")
-
-    m = re.search(r'value="([^"]+)"', token_html)
-    xsrf_token = m.group(1) if m else ""
-
-    # Step 3: call exchange rate API
-    req3 = urllib.request.Request(
-        f"https://www.mbbank.com.vn/api/getExchangeRate/{target_date}",
-        headers={
-            "User-Agent": UA,
-            "Accept": "application/json, text/plain, */*",
-            "mb-xsrf-token-formonline": xsrf_token,
-            "Referer": "https://www.mbbank.com.vn/ExchangeRate",
-        },
-    )
-    with opener.open(req3) as r:
+    with urllib.request.urlopen(req, timeout=20) as r:
         data = json.loads(r.read())
 
-    for item in data.get("lst", []):
-        if item.get("code") == "SGD":
-            return item, target_date
+    base = data.get("base") or {}
+    if base.get("code") not in (0, None):
+        raise RuntimeError(f"MB Bank API: {base.get('messageCode')} {base.get('message')}")
 
-    return None, target_date
+    result = {}
+    for item in (data.get("content") or {}).get("fx") or []:
+        # map sang tên field cũ để phần xử lý bên dưới không phải đổi
+        rate = {
+            "code": item.get("currencyCode"),
+            "buy_cash": item.get("buyCash"),
+            "buy_bank_transfer": item.get("buyBankTransfer"),
+            "sell_cash": item.get("sellCash"),
+            "sell_bank_transfer": item.get("sellBankTransfer"),
+        }
+        if any(v is not None for k, v in rate.items() if k != "code"):
+            result[rate["code"]] = rate
+    return result
+
+
+def get_sgd_rate(target_date=None):
+    explicit_date = target_date is not None
+    target_date = target_date or date.today().strftime("%Y-%m-%d")
+
+    data = call_api(target_date)
+    # không truyền ngày mà hôm nay chưa có tỷ giá → lấy hôm qua
+    if not explicit_date and "SGD" not in data:
+        target_date = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+        data = call_api(target_date)
+
+    return data.get("SGD"), target_date
 
 
 def send_telegram(message, bot_token=None, chat_id=None):
