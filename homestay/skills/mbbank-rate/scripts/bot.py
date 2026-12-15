@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Telegram bot: reply to /price, /sgd and /date <ngày> with MB Bank exchange rates."""
+"""Telegram bot: reply to /price, /sgd and /date <ngày> with MB Bank exchange rates (USD, SGD, EUR)."""
 import urllib.request
 import urllib.parse
 import json
@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 # ── Config ────────────────────────────────────────────────────────────────────
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 THRESHOLD = int(os.environ.get("THRESHOLD", 20600))
+PRICE_CODES = ("USD", "SGD", "EUR")  # các đồng hiện trong /price và /date
 # ─────────────────────────────────────────────────────────────────────────────
 
 UA = (
@@ -103,7 +104,7 @@ def get_updates(offset=None, timeout=30):
 
 def format_price(rates, d):
     lines = [f"💱 <b>Tỷ giá MB Bank — {d}</b>\n"]
-    for code in ("USD", "SGD"):
+    for code in PRICE_CODES:
         r = rates.get(code)
         if r:
             lines.append(
@@ -128,7 +129,7 @@ def parse_date(s):
 
 def handle_price(chat_id, args):
     try:
-        rates, d = fetch_rates(("USD", "SGD"))
+        rates, d = fetch_rates(PRICE_CODES)
     except Exception as e:
         send(chat_id, f"❌ Lỗi khi lấy tỷ giá: {e}")
         return
@@ -152,7 +153,7 @@ def handle_date(chat_id, args):
         send(chat_id, f"❌ Lỗi khi lấy tỷ giá: {e}")
         return
 
-    rates = {c: data[c] for c in ("USD", "SGD") if c in data}
+    rates = {c: data[c] for c in PRICE_CODES if c in data}
     if not rates:
         send(chat_id, f"❌ MB Bank không có tỷ giá ngày {d_str}.")
         return
@@ -195,7 +196,7 @@ COMMANDS = {
 
 # menu gợi ý khi gõ "/" trên Telegram
 MENU = [
-    {"command": "price", "description": "Tỷ giá USD + SGD hôm nay"},
+    {"command": "price", "description": "Tỷ giá USD, SGD, EUR hôm nay"},
     {"command": "sgd",   "description": "Tỷ giá SGD và ngưỡng cảnh báo"},
     {"command": "date",  "description": "Tỷ giá theo ngày, vd: /date 29/10/2026"},
 ]
